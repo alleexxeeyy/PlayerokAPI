@@ -5,7 +5,7 @@ import mimetypes
 import os
 from enum import Enum
 from logging import getLogger
-from typing import Any, TypeVar
+from typing import Any, Callable, TypeVar
 
 from pydantic import TypeAdapter
 
@@ -104,6 +104,13 @@ class BaseClient:
 
     :param request_gate: Общий лимит запросов с другими клиентами этого аккаунта (тогда `max_concurrent_requests` берётся из него), _опционально_.
     :type request_gate: `playerokapi.RequestGate` or `None`
+
+    :param on_cookies_update: Функция (обычная или async), которую клиент вызывает со всеми куки-данными, когда Playerok их обновил (например, продлил сессию), _опционально_.
+        \n Новые куки стоит сохранять: после перезапуска со старыми придётся лишний раз продлевать сессию.
+    :type on_cookies_update: `Callable[[dict[str, str]], Any]` or `None`
+
+    :param on_session_ended: Функция (обычная или async), которую клиент вызывает, когда Playerok отказал в продлении сессии (например, из аккаунта вышли в браузере), _опционально_.
+    :type on_session_ended: `Callable[[], Any]` or `None`
     """
 
     def __init__(
@@ -114,13 +121,16 @@ class BaseClient:
         proxy: str | None = None,
         timeout: float = 15,
         max_concurrent_requests: int = 1,
-        request_gate: RequestGate | None = None
+        request_gate: RequestGate | None = None,
+        on_cookies_update: Callable[[dict[str, str]], Any] | None = None,
+        on_session_ended: Callable[[], Any] | None = None
     ):
         jar = {k: v for k, v in parse_cookies(cookies).items() if v} if cookies else {}
         if token and not jar.get("token"):
             jar["token"] = token
-        if not jar.get("token"):
-            raise TypeError("Нужен token: передайте его параметром token или в cookies")
+        # при входе по новой схеме Playerok хватит и refresh: access клиент получит сам
+        if not any(jar.get(name) for name in ("token", "refresh", "access")):
+            raise TypeError("Нужен token: передайте его параметром token или в cookies (подойдут и куки access/refresh)")
 
         self._transport = Transport(
             cookies=jar,
@@ -128,7 +138,9 @@ class BaseClient:
             proxy=proxy,
             timeout=timeout,
             max_concurrent_requests=request_gate.max_concurrent_requests if request_gate else max_concurrent_requests,
-            request_gate=request_gate
+            request_gate=request_gate,
+            on_cookies_update=on_cookies_update,
+            on_session_ended=on_session_ended
         )
         self._refresh_lock: asyncio.Lock | None = None
 
@@ -191,6 +203,29 @@ class BaseClient:
 
         self.me = parse(AccountProfile, data)
         return self.me
+
+    async def refresh_session(self) -> str:
+        """
+        Продлевает сессию аккаунта: получает от Playerok новые access/refresh токены и обновляет куки-данные.\n
+        Вызывается сама, когда это нужно. Работает только для входов по новой схеме Playerok (в куках есть `refresh`).
+
+        :return: Результат: `refreshed` — продлена, `session-ended` — Playerok отказал (из аккаунта вышли),
+            `no-refresh-session` — сессию нельзя продлевать (старый вход), `not-applicable` — продлевать нечем, `failed` — не удалось, попробуем позже.
+        :rtype: `str`
+        """
+
+        return await self._transport.refresh_session()
+
+    async def ensure_fresh_access(self) -> bool:
+        """
+        Заранее продлевает сессию, если access-токен истёк или вот-вот истечёт.\n
+        Вызывается сама перед каждым запросом.
+
+        :return: Продлена ли сессия сейчас.
+        :rtype: `bool`
+        """
+
+        return await self._transport.ensure_fresh_access()
 
     async def close(self):
         """

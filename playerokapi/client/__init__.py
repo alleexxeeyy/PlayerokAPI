@@ -47,6 +47,13 @@ class Client(ChatsMixin, DealsMixin, ItemsMixin, GamesMixin, FinanceMixin, Users
 
     :param request_gate: Общий лимит запросов с другими клиентами этого аккаунта (тогда `max_concurrent_requests` берётся из него), _опционально_.
     :type request_gate: `playerokapi.RequestGate` or `None`
+
+    :param on_cookies_update: Функция (обычная или async), которую клиент вызывает со всеми куки-данными, когда Playerok их обновил (например, продлил сессию), _опционально_.
+        \n Новые куки стоит сохранять: после перезапуска со старыми придётся лишний раз продлевать сессию.
+    :type on_cookies_update: `Callable[[dict[str, str]], Any]` or `None`
+
+    :param on_session_ended: Функция (обычная или async), которую клиент вызывает, когда Playerok отказал в продлении сессии (например, из аккаунта вышли в браузере), _опционально_.
+    :type on_session_ended: `Callable[[], Any]` or `None`
     """
 
     def listen(self, new_messages: bool = True, new_reviews: bool = True) -> AsyncIterator[BaseEvent]:

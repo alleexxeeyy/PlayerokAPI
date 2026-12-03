@@ -5,7 +5,7 @@ from typing import Any
 
 from curl_cffi import Response
 
-from ._http import GRAPHQL_URL, Transport
+from ._http import GRAPHQL_URL, Transport, is_unauthenticated
 from ._queries import PERSISTED_QUERIES, QUERIES
 from .errors import GraphQLError, HTTPError
 
@@ -27,13 +27,8 @@ def _parse_response(operation: str, resp: Response) -> dict[str, Any]:
     return data["data"]
 
 
-async def execute(
-    transport: Transport,
-    operation: str,
-    variables: dict[str, Any] | None = None
-) -> dict[str, Any]:
-    variables = variables or {}
-    headers = transport.graphql_headers(operation)
+async def _send(transport: Transport, operation: str, variables: dict[str, Any]) -> Response:
+    headers = transport.graphql_headers(operation) # заново на каждый запрос: куки могли обновиться
 
     if operation in PERSISTED_QUERIES:
         params = {
@@ -46,19 +41,35 @@ async def execute(
                 }
             })
         }
-        resp = await transport.request("GET", GRAPHQL_URL, headers=headers, params=params)
+        return await transport.request("GET", GRAPHQL_URL, headers=headers, params=params)
     elif operation in QUERIES:
         payload = {
             "operationName": operation,
             "query": QUERIES[operation],
             "variables": variables
         }
-        resp = await transport.request(
+        return await transport.request(
             "POST", GRAPHQL_URL, headers=headers, json=payload, idempotent=not _is_mutation(operation)
         )
-    else:
+    raise KeyError(f"Неизвестная операция GraphQL: {operation}")
+
+
+async def execute(
+    transport: Transport,
+    operation: str,
+    variables: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    variables = variables or {}
+    if operation not in PERSISTED_QUERIES and operation not in QUERIES:
         raise KeyError(f"Неизвестная операция GraphQL: {operation}")
 
+    await transport.ensure_fresh_access()
+    generation = transport.auth_generation
+    resp = await _send(transport, operation, variables)
+
+    # access истёк или Playerok отозвал токен — продлеваем сессию и повторяем запрос
+    if is_unauthenticated(resp) and await transport.refresh_session(generation) == "refreshed":
+        resp = await _send(transport, operation, variables)
     return _parse_response(operation, resp)
 
 
@@ -83,7 +94,15 @@ async def upload(
     }
     parts = [(str(i), *files[path]) for i, path in enumerate(paths, 1)]
 
-    headers = transport.graphql_headers(operation)
-    del headers["content-type"] # boundary multipart'а проставит curl
-    resp = await transport.request("POST", GRAPHQL_URL, headers=headers, form=form, files=parts, idempotent=False)
+    async def send() -> Response:
+        headers = transport.graphql_headers(operation)
+        del headers["content-type"] # boundary multipart'а проставит curl
+        return await transport.request("POST", GRAPHQL_URL, headers=headers, form=form, files=parts, idempotent=False)
+
+    await transport.ensure_fresh_access()
+    generation = transport.auth_generation
+    resp = await send()
+    # байты файлов у нас в памяти — после продления сессии загрузку можно повторить
+    if is_unauthenticated(resp) and await transport.refresh_session(generation) == "refreshed":
+        resp = await send()
     return _parse_response(operation, resp)

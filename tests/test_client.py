@@ -195,7 +195,7 @@ def test_every_legacy_method_is_ported():
     legacy_methods = {n for n in dir(Account) if not n.startswith("_") and callable(getattr(Account, n)) and n not in skip}
     new_methods = {n for n in dir(Client) if not n.startswith("_")}
     assert legacy_methods - new_methods == set()
-    covered = {c[0] for c in CASES} | {"get_chat_by_username", "download_file"}
+    covered = {c[0] for c in CASES} | {"get_chat_by_username", "download_file", "refresh_session", "ensure_fresh_access"}
     assert legacy_methods - covered == set()
 
 

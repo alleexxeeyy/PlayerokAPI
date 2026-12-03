@@ -375,6 +375,7 @@ class EventSource:
 
     async def _connect(self):
         transport = self.client._transport
+        await transport.ensure_fresh_access() # куки ниже берём свежие: сессию могли продлить с прошлого подключения
         self._ws_session = AsyncSession(
             impersonate=transport.impersonate,
             proxy=transport.proxy_url,
