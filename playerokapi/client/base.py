@@ -167,6 +167,20 @@ class BaseClient:
         """ Куки-данные аккаунта. """
         return self._transport.cookies
 
+    def update_cookies(self, cookies: str | dict[str, str]) -> bool:
+        """
+        Принимает куки авторизации, которые обновили в другом месте (например, сессию продлил другой клиент этого аккаунта).
+        Токены старее текущих не применяются, в `on_cookies_update` эти куки не уходят. Можно вызывать из любого потока.
+
+        :param cookies: Куки-данные строкой из браузера или словарём (берутся только `token`, `access`, `refresh`).
+        :type cookies: `str` or `dict[str, str]`
+
+        :return: True, если куки клиента изменились.
+        :rtype: `bool`
+        """
+
+        return self._transport.merge_cookies(parse_cookies(cookies) if isinstance(cookies, str) else dict(cookies))
+
     async def __aenter__(self):
         try:
             await self.refresh()

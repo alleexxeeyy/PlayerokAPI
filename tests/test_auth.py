@@ -284,3 +284,49 @@ async def test_ws_connect_uses_fresh_cookies(monkeypatch, routed):
     src = EventSource(client, True, False)
     await src._connect()
     assert n_of(dict(c.split("=", 1) for c in seen["cookie"].split("; "))["access"]) == 1
+
+
+async def test_update_cookies_takes_newer_tokens_without_echo():
+    notified = []
+    client = Client(cookies=f"access={access(900, 0)}; refresh={refresh_tok(0)}; token={refresh_tok(0)}; __ddg1_=d",
+                    on_cookies_update=notified.append)
+    newer = {"access": access(900, 5), "refresh": refresh_tok(5), "token": refresh_tok(5), "__ddg9_": "x"}
+    assert client.update_cookies(newer) is True
+    assert n_of(client.cookies["access"]) == 5 and n_of(client.cookies["refresh"]) == 5
+    assert client.cookies["__ddg1_"] == "d" and "__ddg9_" not in client.cookies
+    assert client._transport._access_expires_at == int(WALL) + 900
+    transport = client._transport
+    assert transport._notified_version == transport._cookies_version
+    transport._bind_loop()
+    await transport._notify_cookies_update()
+    assert notified == []
+
+
+def test_update_cookies_ignores_older_and_same_tokens():
+    client = Client(cookies=f"access={access(900, 5)}; refresh={refresh_tok(5)}")
+    assert client.update_cookies({"access": access(900, 1), "refresh": refresh_tok(1)}) is False
+    assert n_of(client.cookies["access"]) == 5
+    assert client.update_cookies(f"access={access(900, 5)}; refresh={refresh_tok(5)}") is False
+    assert client.update_cookies({"access": "", "foo": "bar"}) is False
+
+
+async def test_update_cookies_unblocks_refresh_after_session_ended():
+    client = Client(cookies=f"refresh={refresh_tok(0)}")
+    client._transport._refresh_blocked_until = float("inf")
+    assert client.update_cookies({"refresh": refresh_tok(3)})
+    assert client._transport._refresh_blocked_until == 0.0
+
+
+def test_update_cookies_from_threads_is_consistent():
+    import threading
+    client = Client(cookies=f"access={access(900, 0)}; refresh={refresh_tok(0)}")
+
+    def worker(n):
+        client.update_cookies({"access": access(900, n), "refresh": refresh_tok(n)})
+
+    threads = [threading.Thread(target=worker, args=(n,)) for n in range(1, 40)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert n_of(client.cookies["access"]) == 39 and n_of(client.cookies["refresh"]) == 39

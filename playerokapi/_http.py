@@ -512,6 +512,7 @@ class Transport:
         self._callback_lock: asyncio.Lock | None = None
         self._cookies_version = 0
         self._notified_version = 0
+        self._cookies_lock = threading.Lock()
         self._refreshed_at = 0.0
         self._refresh_retry_at = 0.0
         self._refresh_blocked_until = 0.0
@@ -724,24 +725,37 @@ class Transport:
         new = auth_set_cookies(resp)
         if not new:
             return False
+        return self._merge_auth_cookies(new)
 
-        cookies = dict(self.cookies)
-        for name, value in new.items():
-            if value is None:
-                cookies.pop(name, None)
-            # ответ, ушедший до продления сессии, не должен откатить токен на старый
-            elif jwt_claims(value).get("iat", 0) >= jwt_claims(cookies.get(name)).get("iat", 0):
-                cookies[name] = value
-        if cookies == self.cookies:
+    def _merge_auth_cookies(self, new: dict[str, str | None]) -> bool:
+        # куки меняют и запросы этого loop, и merge_cookies из чужих потоков
+        with self._cookies_lock:
+            cookies = dict(self.cookies)
+            for name, value in new.items():
+                if value is None:
+                    cookies.pop(name, None)
+                # ответ, ушедший до продления сессии, не должен откатить токен на старый
+                elif jwt_claims(value).get("iat", 0) >= jwt_claims(cookies.get(name)).get("iat", 0):
+                    cookies[name] = value
+            if cookies == self.cookies:
+                return False
+
+            # новый словарь целиком: из других потоков (ThreadsafeClient) куки могут читать прямо сейчас
+            self.cookies = cookies
+            if "access" in new:
+                self._access_expires_at = jwt_claims(cookies.get("access")).get("exp")
+            if new.get("refresh") or new.get("token"):
+                self._refresh_blocked_until = 0.0
+            self._cookies_version += 1
+            return True
+
+    def merge_cookies(self, cookies: dict[str, str]) -> bool:
+        new = {name: value for name, value in cookies.items() if name in AUTH_COOKIES and value}
+        if not new or not self._merge_auth_cookies(new):
             return False
-
-        # новый словарь целиком: из других потоков (ThreadsafeClient) куки могут читать прямо сейчас
-        self.cookies = cookies
-        if "access" in new:
-            self._access_expires_at = jwt_claims(cookies.get("access")).get("exp")
-        if new.get("refresh") or new.get("token"):
-            self._refresh_blocked_until = 0.0
-        self._cookies_version += 1
+        with self._cookies_lock:
+            # эти куки пришли снаружи — отдавать их обратно в on_cookies_update незачем
+            self._notified_version = max(self._notified_version, self._cookies_version)
         return True
 
     async def _notify_cookies_update(self):
