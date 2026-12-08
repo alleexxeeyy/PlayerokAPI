@@ -357,3 +357,16 @@ def test_models_are_mutable():
     msg = m.ChatMessage(text="a")
     msg.text = "b"
     assert msg.text == "b"
+
+
+def test_external_review_message_parses_without_warnings(caplog):
+    import logging
+    base._reported.clear()
+    with caplog.at_level(logging.WARNING, logger="playerokapi"):
+        msg = m.ChatMessage.model_validate({
+            "id": "1", "text": "оставьте отзыв", "event": "ASK_FOR_EXTERNAL_REVIEW",
+            "buttons": [{"type": "ASK_FOR_EXTERNAL_REVIEW", "url": "https://otzovik.com/x", "text": ""}],
+        })
+    assert msg.event is m.ChatMessageEvent.ASK_FOR_EXTERNAL_REVIEW
+    assert msg.buttons[0].type is m.ChatMessageButtonType.ASK_FOR_EXTERNAL_REVIEW
+    assert not caplog.records
