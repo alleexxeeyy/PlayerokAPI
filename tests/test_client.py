@@ -1,3 +1,4 @@
+import logging
 import asyncio
 import json
 import threading
@@ -401,10 +402,11 @@ async def test_refresh_keeps_viewer_data_if_user_fails(monkeypatch, caplog):
     viewer = fixture_response("viewer")
     replay(monkeypatch, {"viewer": viewer, "user": GraphQLError("user", [{"message": "boom"}])})
     c = Client(token="t")
-    me = await c.refresh()
+    with caplog.at_level(logging.DEBUG, logger="playerokapi"):
+        me = await c.refresh()
     assert me.id == viewer["viewer"]["id"] and c.id == me.id
     assert me.stats is None
-    assert any("полный профиль" in r.getMessage() for r in caplog.records)
+    assert any("полный профиль" in r.getMessage() and r.levelno == logging.DEBUG for r in caplog.records)
 
 
 async def test_missing_key_in_response_raises(monkeypatch, client):

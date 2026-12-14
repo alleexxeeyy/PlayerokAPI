@@ -152,7 +152,7 @@ def test_fixtures_exist():
 
 @pytest.mark.parametrize("rid,key,value", RECORDS, ids=[r[0] for r in RECORDS])
 def test_fixture_parses_without_losses(rid, key, value, caplog):
-    with caplog.at_level(logging.WARNING, logger="playerokapi"):
+    with caplog.at_level(logging.DEBUG, logger="playerokapi"):
         parsed = parse(key, value)
     assert not caplog.records, [r.getMessage() for r in caplog.records]
     unmapped, mismatched = set(), []
@@ -163,7 +163,7 @@ def test_fixture_parses_without_losses(rid, key, value, caplog):
 
 def test_unknown_enum_becomes_none_and_logs_once(caplog):
     base._reported.clear()
-    with caplog.at_level(logging.WARNING, logger="playerokapi"):
+    with caplog.at_level(logging.DEBUG, logger="playerokapi"):
         deals = [m.Deal.model_validate({"id": "1", "status": "BRAND_NEW"}) for _ in range(3)]
     assert all(d.status is None for d in deals)
     assert len(caplog.records) == 1
@@ -228,7 +228,7 @@ def test_item_by_typename(typename, cls):
 
 def test_unknown_item_typename_becomes_none(caplog):
     base._reported.clear()
-    with caplog.at_level(logging.WARNING, logger="playerokapi"):
+    with caplog.at_level(logging.DEBUG, logger="playerokapi"):
         deal = m.Deal.model_validate({"item": {"__typename": "Something", "id": "i"}})
     assert deal.item is None
     assert len(caplog.records) == 1
@@ -237,7 +237,7 @@ def test_unknown_item_typename_becomes_none(caplog):
 
 def test_warnings_do_not_repeat_for_unique_values(caplog):
     base._reported.clear()
-    with caplog.at_level(logging.WARNING, logger="playerokapi"):
+    with caplog.at_level(logging.DEBUG, logger="playerokapi"):
         for i in range(50):
             m.Deal.model_validate({"item": {"__typename": "Something", "id": f"id-{i}"}})
             m.ChatMessage.model_validate({"createdAt": f"вчера в {i} часов, а может и позавчера, кто его разберёт {i}" * 2})
@@ -255,7 +255,7 @@ def test_reported_set_is_bounded():
 
 def test_broken_item_in_page_is_skipped(caplog):
     base._reported.clear()
-    with caplog.at_level(logging.WARNING, logger="playerokapi"):
+    with caplog.at_level(logging.DEBUG, logger="playerokapi"):
         page = m.Page[m.Chat].model_validate({"edges": [
             {"node": {"id": "1"}},
             {"node": {"id": "2", "unreadMessagesCounter": "много"}},
@@ -362,7 +362,7 @@ def test_models_are_mutable():
 def test_external_review_message_parses_without_warnings(caplog):
     import logging
     base._reported.clear()
-    with caplog.at_level(logging.WARNING, logger="playerokapi"):
+    with caplog.at_level(logging.DEBUG, logger="playerokapi"):
         msg = m.ChatMessage.model_validate({
             "id": "1", "text": "оставьте отзыв", "event": "ASK_FOR_EXTERNAL_REVIEW",
             "buttons": [{"type": "ASK_FOR_EXTERNAL_REVIEW", "url": "https://otzovik.com/x", "text": ""}],
@@ -370,3 +370,25 @@ def test_external_review_message_parses_without_warnings(caplog):
     assert msg.event is m.ChatMessageEvent.ASK_FOR_EXTERNAL_REVIEW
     assert msg.buttons[0].type is m.ChatMessageButtonType.ASK_FOR_EXTERNAL_REVIEW
     assert not caplog.records
+
+
+def test_staff_roles_parse_quietly(caplog):
+    base._reported.clear()
+    with caplog.at_level(logging.DEBUG, logger="playerokapi"):
+        users = [m.UserProfile.model_validate({"id": str(i), "role": role}) for i, role in enumerate(("POSTMODERATOR", "SECURITY"))]
+    assert [u.role for u in users] == [m.UserType.POSTMODERATOR, m.UserType.SECURITY]
+    assert not caplog.records
+
+
+def test_unknown_field_logged_as_debug_only(caplog):
+    base._reported.clear()
+    with caplog.at_level(logging.DEBUG, logger="playerokapi"):
+        m.Deal.model_validate({"id": "1", "status": "SOMETHING_NEW"})
+    assert caplog.records and all(r.levelno == logging.DEBUG for r in caplog.records)
+
+
+def test_legacy_parser_knows_staff_roles():
+    from playerokapi import parser
+    from playerokapi.enums import UserTypes
+    for role in ("POSTMODERATOR", "SECURITY"):
+        assert parser.user_profile({"id": "1", "role": role}).role is UserTypes[role]
