@@ -507,7 +507,8 @@ class Account:
         }
         headers = {k: v for k, v in _headers.items() if k not in headers.keys()}
 
-        idempotent = method == "get"
+        # viewer — чтение, а пометить чат прочитанным дважды безвредно: их повторяем и после таймаута
+        idempotent = method == "get" or (isinstance(payload, dict) and payload.get("operationName") in ("viewer", "markChatAsRead"))
 
         def make_req():
             err = ""

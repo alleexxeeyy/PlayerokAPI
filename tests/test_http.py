@@ -412,3 +412,12 @@ def test_legacy_query_retried_after_timeout(monkeypatch):
     with pytest.raises(RequestSendingError) as e:
         acc.request("get", _http.GRAPHQL_URL, {}, {"operationName": "chat"})
     assert not e.value.maybe_sent and session.calls == 3
+
+
+def test_legacy_viewer_post_retried_after_timeout(monkeypatch):
+    from curl_cffi.requests.exceptions import Timeout
+
+    session = FlakyLegacySession([Timeout("t", CurlECode.OPERATION_TIMEDOUT)])
+    acc = _legacy_account(monkeypatch, session)
+    assert acc.request("post", _http.GRAPHQL_URL, {}, {"operationName": "viewer"}).status_code == 200
+    assert session.calls == 2
