@@ -353,3 +353,62 @@ async def test_real_requests_reach_server(local_server):
     assert b'name="operations"' in post["body"] and b'{"query": "q"}' in post["body"]
     assert b'name="map"' in post["body"]
     assert b'filename="image.png"' in post["body"] and b"\x89PNG-bytes" in post["body"]
+
+
+class FlakyLegacySession:
+    def __init__(self, errors):
+        self.errors = list(errors)
+        self.calls = 0
+
+    def _call(self):
+        self.calls += 1
+        if self.errors:
+            raise self.errors.pop(0)
+        return FakeResponse(json={"data": {"ok": True}})
+
+    def get(self, url, params=None, headers=None, timeout=None):
+        return self._call()
+
+    def post(self, url, json=None, headers=None, timeout=None):
+        return self._call()
+
+    def close(self):
+        pass
+
+
+def _legacy_account(monkeypatch, session):
+    from playerokapi.account import Account
+
+    monkeypatch.setattr(Account, "_refresh_clients", lambda self: None)
+    acc = Account(token="t", ddg5="d", user_agent="UA/1.0")
+    acc._Account__curl_session = session
+    return acc
+
+
+def test_legacy_mutation_not_resent_after_timeout(monkeypatch):
+    from curl_cffi.requests.exceptions import Timeout
+    from playerokapi.exceptions import RequestSendingError
+
+    session = FlakyLegacySession([Timeout("curl: (28) timed out", CurlECode.OPERATION_TIMEDOUT)])
+    acc = _legacy_account(monkeypatch, session)
+    with pytest.raises(RequestSendingError) as e:
+        acc.request("post", _http.GRAPHQL_URL, {}, {"operationName": "createChatMessage"})
+    assert e.value.maybe_sent and session.calls == 1
+
+
+def test_legacy_mutation_retried_when_not_sent(monkeypatch):
+    session = FlakyLegacySession([curl_error(CurlECode.COULDNT_CONNECT), curl_error(CurlECode.COULDNT_RESOLVE_HOST)])
+    acc = _legacy_account(monkeypatch, session)
+    assert acc.request("post", _http.GRAPHQL_URL, {}, {"operationName": "createChatMessage"}).status_code == 200
+    assert session.calls == 3
+
+
+def test_legacy_query_retried_after_timeout(monkeypatch):
+    from curl_cffi.requests.exceptions import Timeout
+    from playerokapi.exceptions import RequestSendingError
+
+    session = FlakyLegacySession([Timeout("t", CurlECode.OPERATION_TIMEDOUT)] * 3)
+    acc = _legacy_account(monkeypatch, session)
+    with pytest.raises(RequestSendingError) as e:
+        acc.request("get", _http.GRAPHQL_URL, {}, {"operationName": "chat"})
+    assert not e.value.maybe_sent and session.calls == 3
