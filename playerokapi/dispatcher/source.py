@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any
 from curl_cffi import CurlWsFlag
 from curl_cffi.requests import AsyncSession
 
-from .._http import WS_URL
 from .._queries import QUERIES
 from ..models import Chat, ChatMessage, ChatType, Deal
 from .events import (
@@ -387,11 +386,12 @@ class EventSource:
             "origin": "https://playerok.com",
             "pragma": "no-cache",
             "sec-websocket-protocol": "graphql-transport-ws",
-            "cookie": transport.cookie_header,
             "user-agent": transport.user_agent
         }
+        if not transport.api_key:
+            headers["cookie"] = transport.cookie_header
         return await asyncio.wait_for(
-            self._ws_session.ws_connect(WS_URL, headers=headers, timeout=self.connect_timeout),
+            self._ws_session.ws_connect(transport.ws_url, headers=headers, timeout=self.connect_timeout),
             self.connect_timeout + 5
         )
 
@@ -463,7 +463,7 @@ class EventSource:
         self._spawn(self._reader(self._ws, frames), conn=True)
         await self._send({
             "type": "connection_init",
-            "payload": {"x-gql-op": "ws-subscription", "x-gql-path": "/chats/[id]", "x-timezone-offset": -180}
+            "payload": self.client._transport.ws_init_payload()
         })
         ack_deadline = time.monotonic() + self.connect_timeout
 

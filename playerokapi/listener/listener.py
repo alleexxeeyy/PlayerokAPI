@@ -23,6 +23,7 @@ from ..parser import (
     chat, 
     chat_message
 )
+from .._http import KEY_WS_URL, WS_URL
 from ..misc import QUERIES
 from .events import *
 
@@ -250,7 +251,7 @@ class EventListener:
         with self._send_lock:
             self.ws.send(json.dumps({
                 "type": "connection_init",
-                "payload": {
+                "payload": {"Authorization": f"Bearer {self.account.api_key}"} if self.account.api_key else {
                     "x-gql-op": "ws-subscription",
                     "x-gql-path": "/chats/[id]",
                     "x-timezone-offset": -180
@@ -583,13 +584,15 @@ class EventListener:
             try:
                 # куки берём заново на каждое подключение: Playerok продлевает сессию и меняет токены
                 self.account.ensure_fresh_access()
-                headers["cookie"] = "; ".join([f"{k}={v}" for k, v in self.account.cookies.items()])
+                headers.pop("cookie", None)
+                if not self.account.api_key:
+                    headers["cookie"] = "; ".join([f"{k}={v}" for k, v in self.account.cookies.items()])
 
                 self.ws = websocket.WebSocket(
                     sslopt={"ca_certs": self.account._tmp_cert_path}
                 )
                 self.ws.connect(
-                    url="wss://ws.playerok.com/graphql",
+                    url=KEY_WS_URL if self.account.api_key else WS_URL,
                     header=[f"{k}: {v}" for k, v in headers.items()],
                     subprotocols=["graphql-transport-ws"],
                     http_proxy_host=proxy_host,

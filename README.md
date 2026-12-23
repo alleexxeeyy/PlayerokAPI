@@ -16,6 +16,7 @@
 - [Документация](https://playerokapi.readthedocs.io/ru/latest/)
 - [Установка](#установка)
 - [Примеры использования](#примеры-использования)
+- [Вход в аккаунт](#вход-в-аккаунт)
 - [Переход с 1.x](MIGRATION.md)
 - [Полезные ссылки](#полезные-ссылки)
 
@@ -60,10 +61,7 @@ async def on_date(event: NewMessageEvent):
 
 
 async def main():
-    async with Client(
-        cookies="token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...; __ddg1_=...",
-        user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
-    ) as client:
+    async with Client(api_key="plk_...") as client:
         dp = Dispatcher(client)
         dp.include_router(router)
         await dp.run()
@@ -74,7 +72,23 @@ asyncio.run(main())
 
 Свои сообщения в события не попадают, поэтому проверять `event.message.user.id != client.id` не нужно.
 
-Куки берите из браузера, в котором вы авторизованы на Playerok, целиком. Куки защиты DDoS-Guard (`__ddg*`) привязаны к IP и User-Agent, поэтому запросы должны идти с того же IP и с тем же `user_agent`.
+### Вход в аккаунт
+**По API-ключу** (рекомендуется). Выпустите ключ на [playerok.com/api-keys](https://playerok.com/api-keys) и передайте его в `api_key`. Куки, User-Agent и привязка к IP не нужны. Playerok показывает ключ только один раз. Если страница не открывается, доступ к API для аккаунта ещё не включён: напишите в поддержку Playerok.
+
+```python
+client = Client(api_key="plk_...")
+```
+
+**По кукам** — работает до 31 января 2027 года включительно, потом Playerok отключит этот способ. Куки берите целиком из браузера, в котором вы авторизованы. Куки защиты DDoS-Guard (`__ddg*`) привязаны к IP и User-Agent, поэтому запросы должны идти с того же IP и с тем же `user_agent`.
+
+```python
+client = Client(
+    cookies="token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...; __ddg1_=...",
+    user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
+)
+```
+
+Если переданы и ключ, и куки, работает ключ. Старый `Account` тоже принимает `api_key`.
 
 ### Новая сделка
 ```python
@@ -93,7 +107,7 @@ async def on_new_deal(event: NewDealEvent, client: Client):
 
 ### События без роутеров
 ```python
-async with Client(cookies="...") as client:
+async with Client(api_key="plk_...") as client:
     async for event in client.listen():
         if isinstance(event, NewMessageEvent):
             print(event.chat.id, event.message.text)

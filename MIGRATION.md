@@ -8,6 +8,9 @@
 - Узнать версию API в коде: `playerokapi.__version__` (в 1.x с версии 1.2 — `"1.2"`, в 2.x — `"2.x.x"`; в более старых 1.x атрибута нет).
 - Плагинам Playerok Universal **не нужно** указывать `playerokapi` в своём `requirements.txt`: API идёт вместе с ботом. Как подключать роутеры в плагинах и до какого срока бот поддерживает плагины на 1.x — будет в документации бота, когда выйдет его версия с 2.0.
 
+## Вход по API-ключу
+Playerok принимает куки до 31 января 2027 года включительно. Чтобы код на 1.x работал и дальше, обновите библиотеку до 2.1 и передайте ключ: `Account(api_key="plk_...")`. Остальное менять не нужно.
+
 ## Было → стало
 
 ### Аккаунт
@@ -165,6 +168,7 @@ with gate.hold():                         # синхронный код 1.x в �
 | 1.x | 2.0 |
 |---|---|
 | `Account(token=..., ddg5=..., cookies=..., user_agent=..., proxy=..., requests_timeout=15).get()` | `async with Client(token=..., cookies=..., user_agent=..., proxy=..., timeout=15) as client:` или `await client.refresh()` |
+| вход только по кукам | `Client(api_key="plk_...")` — ключ с playerok.com/api-keys, куки не нужны (с 2.1; `Account(api_key=...)` тоже работает) |
 | `ddg5` | убран: все куки DDoS-Guard передаются в `cookies` (сейчас это `__ddg1_`, `__ddg8_`, `__ddg9_`, `__ddg10_`, а не `__ddg5_`) |
 | синглтон `Account()` / `get_account()` | нет, каждый `Client(...)` — отдельный клиент |
 | `account.profile` | `client.me` (`AccountProfile`, склейка `viewer` + `user`) |

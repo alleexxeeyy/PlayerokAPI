@@ -22,5 +22,23 @@
 
    (.venv) $ pip install git+https://github.com/alleexxeeyy/PlayerokAPI.git@v1
 
+Вход в аккаунт
+--------------
+
+По API-ключу (рекомендуется): выпустите его на `playerok.com/api-keys <https://playerok.com/api-keys>`_ и передайте в ``api_key``.
+Куки, User-Agent и привязка к IP не нужны. Если страница не открывается, доступ к API для аккаунта ещё не включён: напишите в поддержку Playerok.
+
+.. code-block:: python
+
+   client = Client(api_key="plk_...")
+
+По кукам — работает до 31 января 2027 года включительно, потом Playerok отключит этот способ:
+
+.. code-block:: python
+
+   client = Client(cookies="token=...; __ddg1_=...", user_agent="Mozilla/5.0 ...")
+
+Если переданы и ключ, и куки, работает ключ. Старый ``Account`` тоже принимает ``api_key``.
+
 Готово! Теперь вы можете пользоваться библиотекой.
 Посетите раздел :doc:`examples`, чтобы приступить к работе

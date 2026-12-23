@@ -34,7 +34,7 @@
 
 
     async def main():
-        async with Client(cookies="token=...; __ddg1_=...", user_agent="Mozilla/5.0 ...") as client:
+        async with Client(api_key="plk_...") as client:
             dp = Dispatcher(client)
             dp.include_router(router)
             await dp.run()
@@ -67,7 +67,7 @@
 
 .. code-block:: python
 
-    async with Client(cookies="...") as client:
+    async with Client(api_key="plk_...") as client:
         async for event in client.listen():
             if isinstance(event, NewMessageEvent):
                 print(event.chat.id, event.message.text)
