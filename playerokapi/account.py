@@ -27,7 +27,7 @@ from .misc import (
     PERSISTED_QUERIES, 
     QUERIES
 )
-from ._http import KEY_GRAPHQL_URL, _is_not_sent, clean_api_key
+from ._http import KEY_GRAPHQL_URL, _is_not_sent, clean_api_key, server_clock_offset
 
 
 logger = getLogger("playerokapi")
@@ -251,6 +251,9 @@ class Account:
         self._cert_path = os.path.join(os.path.dirname(__file__), "cacert.pem")
         self._tmp_cert_path = os.path.join(tempfile.gettempdir(), "cacert.pem")
         shutil.copyfile(self._cert_path, self._tmp_cert_path)
+
+        self.clock_offset = getattr(self, "clock_offset", 0.0)
+        """На сколько секунд часы Playerok впереди часов ПК."""
 
         self.__tls_requests = None
         self.__curl_session = None
@@ -618,6 +621,9 @@ class Account:
             with self.__request_lock:
                 r = make_req()
                 self._drop_jar_auth_cookies()
+                offset = server_clock_offset(r)
+                if offset is not None:
+                    self.clock_offset = offset
             if any(sig in r.text for sig in sigs):
                 raise BotCheckDetectedException()
             if self._absorb_cookies(r):

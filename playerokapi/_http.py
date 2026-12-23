@@ -154,6 +154,12 @@ def auth_set_cookies(resp: Response) -> dict[str, str | None]:
     return cookies
 
 
+def server_clock_offset(resp: Response) -> float | None:
+    # на сколько часы Playerok впереди часов ПК: на ПК они могут отставать или спешить на часы
+    try: return parsedate_to_datetime(resp.headers.get("Date")).timestamp() - time.time()
+    except Exception: return None
+
+
 def is_unauthenticated(resp: Response) -> bool:
     try: data = resp.json()
     except Exception: return False
@@ -520,6 +526,7 @@ class Transport:
         self._session: AsyncSession | None = None
         self._inflight: dict[int, int] = {}
         self._pause_until = 0.0
+        self.clock_offset = 0.0
 
         self.on_cookies_update = on_cookies_update
         self.on_session_ended = on_session_ended
@@ -711,6 +718,9 @@ class Transport:
                     timeout=self.timeout
                 )
                 _drop_jar_auth_cookies(session)
+                offset = server_clock_offset(resp)
+                if offset is not None:
+                    self.clock_offset = offset
                 return resp
             except (CurlError, OSError) as e:
                 error = str(e).strip() or traceback.format_exc()

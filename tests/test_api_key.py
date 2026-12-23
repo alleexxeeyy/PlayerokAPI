@@ -1,4 +1,9 @@
 import json
+import time
+from datetime import datetime, timezone
+from email.utils import formatdate
+from queue import Queue
+from types import SimpleNamespace
 
 import pytest
 
@@ -339,3 +344,122 @@ def test_legacy_ws(legacy, monkeypatch, kwargs, url):
     has_cookie = any(h.startswith("cookie:") for h in sent["header"])
     assert has_cookie is ("cookies" in kwargs)
     assert sent["init"]["payload"].get("Authorization") == (f"Bearer {KEY}" if "api_key" in kwargs else None)
+
+
+def legacy_message(id, text, ts, user="buyer"):
+    created = datetime.fromtimestamp(ts, timezone.utc).isoformat()
+    return SimpleNamespace(id=id, text=text, created_at=created, user=SimpleNamespace(id=user), images=None, deal=None, event=None)
+
+
+@pytest.fixture
+def legacy_poll(monkeypatch):
+    # steps: что появляется в чате перед каждым опросом — (в истории, последнее в списке чатов)
+    def run(history, steps, expected):
+        listed = [history[-1]]
+
+        class Stop(BaseException):
+            pass
+
+        def sleep(seconds):
+            if not steps:
+                raise Stop
+            messages, last = steps.pop(0)
+            history.extend(messages)
+            listed[0] = last or history[-1]
+
+        chat = SimpleNamespace(id="c1")
+
+        def get_chats(count=24, **kwargs):
+            chat.last_message = listed[0]
+            return SimpleNamespace(chats=[chat])
+
+        listener = listener_mod.EventListener(SimpleNamespace(
+            id="me", api_key=KEY, get_chats=get_chats,
+            get_chat_messages=lambda chat_id, count=24: SimpleNamespace(messages=list(reversed(history)))
+        ))
+        listener.q = Queue()
+        monkeypatch.setattr(listener_mod.time, "sleep", sleep)
+        with pytest.raises(Stop):
+            next(listener.listen_polled_messages())
+        assert type(listener.q.get(timeout=2)).__name__ == "ChatInitializedEvent"
+        events = [listener.q.get(timeout=2).message for _ in range(expected)]
+        assert listener.q.empty()
+        return events
+    return run
+
+
+def test_legacy_listener_polls_messages_with_key(legacy_poll):
+    now = time.time()
+    events = legacy_poll([legacy_message("1", "старое", now - 300)], [
+        ([], None),
+        ([legacy_message("2", "раз", now), legacy_message("3", "своё", now + 1, user="me")], None),
+        ([], None),
+        ([legacy_message("4", "два", now + 2)], None),
+        ([], None),
+        ([], None),
+    ], expected=2)
+    assert sorted(m.text for m in events) == ["два", "раз"]
+
+
+def test_legacy_polling_waits_for_photo_in_lagging_history(legacy_poll):
+    now = time.time()
+    bare, photo = legacy_message("2", "", now), legacy_message("2", "", now)
+    photo.images = ["картинка"]
+    events = legacy_poll([legacy_message("1", "старое", now - 300)], [([], bare), ([photo], bare), ([], None)], expected=1)
+    assert events[0].images == ["картинка"]
+
+
+def test_legacy_chat_updated_does_not_repeat_polled_message(monkeypatch):
+    listener = listener_mod.EventListener(SimpleNamespace(id="me", api_key=KEY))
+    listener.q = Queue()
+    message = legacy_message("1", "привет", time.time())
+    chat = SimpleNamespace(id="c1", last_message=message)
+    monkeypatch.setattr(listener_mod, "chat", lambda raw: chat)
+    monkeypatch.setattr(listener_mod, "chat_message", lambda raw: message)
+    monkeypatch.setattr(listener, "_subscribe_chat_message_created", lambda chat_id: None)
+    listener._emit_polled(chat, [message])
+    kinds = [type(listener.q.get(timeout=2)).__name__ for _ in range(2)]
+    assert kinds == ["ChatInitializedEvent", "NewMessageEvent"]
+    listener.proccess_ws_message(json.dumps({"type": "next", "id": "s", "payload": {"data": {"chatUpdated": {"lastMessage": {}}}}}))
+    assert type(listener.q.get(timeout=2)).__name__ == "ChatInitializedEvent" and listener.q.empty()
+
+
+def test_legacy_poll_keeps_order_and_survives_failed_first_load(monkeypatch):
+    now = time.time()
+    history = [legacy_message("1", "до запуска", now - 7200 - 300)]
+    fails = [1]
+
+    class Stop(BaseException):
+        pass
+
+    def get_chats(count=24, **kwargs):
+        if fails:
+            fails.pop()
+            raise ConnectionError
+        return SimpleNamespace(chats=[SimpleNamespace(id="c1", last_message=history[-1])])
+
+    steps = [lambda: history.extend(legacy_message(str(i), str(i), now - 7200 + i) for i in range(2, 8)), lambda: None]
+
+    def sleep(seconds):
+        if not steps:
+            raise Stop
+        steps.pop(0)()
+
+    # часы ПК спешат на 2 часа
+    listener = listener_mod.EventListener(SimpleNamespace(
+        id="me", api_key=KEY, clock_offset=-7200.0, get_chats=get_chats,
+        get_chat_messages=lambda chat_id, count=24: SimpleNamespace(messages=list(reversed(history)))
+    ))
+    listener.q = Queue()
+    monkeypatch.setattr(listener_mod.time, "sleep", sleep)
+    with pytest.raises(Stop):
+        next(listener.listen_polled_messages())
+    events = [listener.q.get(timeout=2) for _ in range(7)]
+    assert [e.message.text for e in events[1:]] == ["2", "3", "4", "5", "6", "7"] and listener.q.empty()
+
+
+def test_server_clock_offset():
+    offset = _http.server_clock_offset(SimpleNamespace(headers={"Date": formatdate(time.time() + 7200, usegmt=True)}))
+    assert abs(offset - 7200) < 2
+    assert _http.server_clock_offset(SimpleNamespace(headers={})) is None
+    assert _http.server_clock_offset(SimpleNamespace(headers={"Date": "вчера"})) is None

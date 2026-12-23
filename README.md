@@ -90,6 +90,8 @@ client = Client(
 
 Если переданы и ключ, и куки, работает ключ. Старый `Account` тоже принимает `api_key`.
 
+> По ключу WebSocket Playerok подключается, но события может не присылать (проверено 23.12.2026). Поэтому `Dispatcher` и `client.listen()` раз в 5 секунд сами проверяют чаты, и сообщения приходят с задержкой до 5–10 секунд. Дублей не будет, даже если WebSocket заработает.
+
 ### Новая сделка
 ```python
 from playerokapi import Client, NewDealEvent, DealStatus

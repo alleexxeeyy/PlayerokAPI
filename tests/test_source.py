@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -659,3 +660,259 @@ async def test_first_connection_catches_up_since_start(env):
     sockets[0].push({"type": "connection_ack"})
     event = await next_event(source, timeout=3)
     assert isinstance(event, ev.NewMessageEvent) and event.message.text == "пришло до первого ack"
+
+
+# ---------- опрос сообщений при входе по API-ключу: WebSocket по ключу может молчать
+
+@pytest.fixture
+def polled(env):
+    source, api, sockets, _ = env
+    source.client._transport.api_key = "plk_test"
+    source.messages_poll_interval = 0.02
+    source.history_delay = 0
+    return source, api, sockets
+
+
+def add(api, chat_id, *messages):
+    known = next((c for c in api.chats if c["id"] == chat_id), None)
+    if known is None:
+        known = chat(chat_id)
+    else:
+        api.chats.remove(known)
+    api.messages.setdefault(chat_id, []).extend(messages)
+    api.chats.insert(0, {**known, "lastMessage": messages[-1]})
+
+
+def texts(events):
+    return [e.message.text for e in events if isinstance(e, ev.NewMessageEvent)]
+
+
+async def test_silent_ws_with_key_messages_come_from_polling(polled):
+    source, api, sockets = polled
+    add(api, "c1", msg("старое", ago=300))
+    await started(source, sockets)
+    await drain(source)
+    add(api, "c1", msg("раз"), msg("два"))
+    assert texts(await drain(source)) == ["раз", "два"]
+    add(api, "c1", msg("своё", user={"id": ME, "username": "me"}))
+    assert texts(await drain(source)) == []
+
+
+async def test_polling_finds_new_chat_and_buyer_message_before_own_answer(polled):
+    source, api, sockets = polled
+    add(api, "c1", msg("старое", ago=5000))
+    await started(source, sockets)
+    await drain(source)
+    add(api, "new", msg("привет", ago=1), msg("ответ", user={"id": ME, "username": "me"}))
+    events = await drain(source)
+    assert [type(e) for e in events] == [ev.ChatInitializedEvent, ev.NewMessageEvent] and texts(events) == ["привет"]
+    assert sockets[-1].chat_sub("new")
+
+
+async def test_polling_and_ws_do_not_repeat_each_other(polled):
+    source, api, sockets = polled
+    add(api, "c1", msg("старое", ago=300))
+    ws = await started(source, sockets)
+    await drain(source)
+    first, second = msg("по WS"), msg("по опросу")
+    ws.push_next(ws.chat_sub("c1"), {"chatMessageCreated": first})
+    await asyncio.sleep(0.01)
+    add(api, "c1", first, second)
+    assert sorted(texts(await drain(source))) == ["по WS", "по опросу"]
+    ws.push_next(ws.chat_sub("c1"), {"chatMessageCreated": second})
+    assert texts(await drain(source)) == []
+
+
+@pytest.mark.parametrize("shift", [-7200, 7200])
+async def test_polling_does_not_depend_on_pc_clock(polled, shift):
+    source, api, sockets = polled
+    source.client._transport.clock_offset = -shift
+    add(api, "c1", msg("{{ITEM_PAID}}", ago=1800 + shift, deal={"id": "d1"}))
+    await started(source, sockets)
+    await source._check_new_deals(False)
+    assert texts(await drain(source)) == []
+    add(api, "c1", msg("новое", ago=shift))
+    assert texts(await drain(source)) == ["новое"]
+
+
+async def test_deleted_message_does_not_bring_old_deal_back(polled):
+    source, api, sockets = polled
+    add(api, "c1", msg("{{ITEM_PAID}}", ago=3600, deal={"id": "d1"}))
+    await started(source, sockets)
+    await drain(source)
+    add(api, "c1", msg("не туда"))
+    assert texts(await drain(source)) == ["не туда"]
+    api.messages["c1"].pop()
+    api.chats[0]["lastMessage"] = api.messages["c1"][-1]
+    await asyncio.sleep(0.1)
+    await source._check_new_deals(False)
+    assert await drain(source) == []
+
+
+@pytest.mark.parametrize("count", [12, 13, 20])
+async def test_polling_sees_more_chats_than_one_page(polled, count):
+    source, api, sockets = polled
+    for i in range(count):
+        add(api, f"c{i}", msg("старое", ago=300))
+    await started(source, sockets)
+    await drain(source)
+    for i in range(count):
+        add(api, f"c{i}", msg(f"новое {i}"))
+    assert sorted(texts(await drain(source, 0.5))) == sorted(f"новое {i}" for i in range(count))
+
+
+async def test_polling_retries_chat_when_history_failed(polled, monkeypatch):
+    source, api, sockets = polled
+    add(api, "c1", msg("старое", ago=300))
+    await started(source, sockets)
+    await drain(source)
+    real, fails = source._fetch_messages, [1, 1]
+
+    async def flaky(chat_id, count):
+        if fails:
+            fails.pop()
+            raise RuntimeError("503")
+        return await real(chat_id, count)
+    monkeypatch.setattr(source, "_fetch_messages", flaky)
+    add(api, "c1", msg("раз"), msg("два"))
+    assert texts(await drain(source)) == ["раз", "два"]
+
+
+async def test_photo_waits_for_history_with_links(polled):
+    source, api, sockets = polled
+    source.messages_poll_interval = 0.1
+    add(api, "c1", msg("старое", ago=300))
+    await started(source, sockets)
+    await drain(source)
+    photo = msg("", images=[{"id": "f1"}])
+    add(api, "c1", photo)
+    api.messages["c1"].pop()
+    await asyncio.sleep(0.15)
+    assert source._queue.empty()
+    api.messages["c1"].append({**photo, "images": [{"id": "f1", "url": "https://img/1.png"}]})
+    events = await drain(source, 0.3)
+    assert [e.message.images[0].url for e in events] == ["https://img/1.png"]
+
+
+@pytest.mark.parametrize("shift", [-7200, 0, 7200])
+async def test_failed_first_load_does_not_emit_old_messages(polled, monkeypatch, shift):
+    source, api, sockets = polled
+    real, fails = source._fetch_chats, [1]
+
+    async def flaky(count, type=None):
+        if fails:
+            fails.pop()
+            raise RuntimeError("503")
+        return await real(count, type)
+    monkeypatch.setattr(source, "_fetch_chats", flaky)
+    monkeypatch.setattr(source, "_catch_up", lambda lost_at: asyncio.sleep(0, True)) # догон по WS тут не проверяем
+    source.client._transport.clock_offset = -shift
+    add(api, "c1", msg("{{ITEM_PAID}}", ago=600 + shift, deal={"id": "d1"}), msg("до запуска", ago=10 + shift))
+    source.messages_poll_interval = 0.2
+    await started(source, sockets)
+    add(api, "c1", msg("после", ago=shift)) # пришло до первого удачного опроса
+    assert texts(await drain(source, 0.5)) == ["после"]
+
+
+async def test_new_chat_is_not_lost_when_its_history_fails_for_long(polled, monkeypatch):
+    source, api, sockets = polled
+    add(api, "c1", msg("старое", ago=300))
+    await started(source, sockets)
+    await drain(source)
+    real, broken = source._fetch_messages, [True]
+
+    async def flaky(chat_id, count):
+        if chat_id == "new" and broken:
+            raise RuntimeError("503")
+        return await real(chat_id, count)
+    monkeypatch.setattr(source, "_fetch_messages", flaky)
+    add(api, "new", msg("привет", ago=100))
+    await drain(source)
+    add(api, "c1", msg("другой чат"))
+    assert texts(await drain(source)) == ["другой чат"]
+    assert time.time() - source._polled_at < 1
+    broken.clear()
+    assert texts(await drain(source)) == ["привет"]
+
+
+async def test_polling_waits_for_lagging_history(polled):
+    source, api, sockets = polled
+    source.messages_poll_interval = 0.1
+    add(api, "c1", msg("старое", ago=300))
+    await started(source, sockets)
+    await drain(source)
+    first, second = msg("раз", ago=0.4), msg("два")
+    add(api, "c1", first, second)
+    del api.messages["c1"][-2:]
+    await asyncio.sleep(0.15)
+    assert source._queue.empty()
+    api.messages["c1"] += [first, second]
+    assert texts(await drain(source, 0.3)) == ["раз", "два"]
+
+
+async def test_recent_message_before_start_is_not_emitted(polled):
+    source, api, sockets = polled
+    add(api, "c1", msg("до запуска", ago=20))
+    await started(source, sockets)
+    await drain(source)
+    add(api, "c1", msg("после"))
+    assert texts(await drain(source)) == ["после"]
+
+
+async def test_quiet_chat_is_not_requested_again(polled):
+    source, api, sockets = polled
+    add(api, "c1", msg("старое", ago=300))
+    await started(source, sockets)
+    await drain(source)
+    before = api.count("chatMessages")
+    add(api, "c1", msg("новое"))
+    await drain(source, 0.4)
+    assert api.count("chatMessages") - before == 3
+
+
+async def test_polling_takes_last_message_missing_in_history(polled):
+    source, api, sockets = polled
+    add(api, "c1", msg("старое", ago=300))
+    await started(source, sockets)
+    await drain(source)
+    add(api, "c1", msg("новое"))
+    api.messages["c1"].pop()
+    assert texts(await drain(source)) == ["новое"]
+
+
+async def test_polling_skips_too_old_messages_after_long_silence(polled):
+    source, api, sockets = polled
+    add(api, "c1", msg("старое", ago=9000))
+    await started(source, sockets)
+    await drain(source)
+    source.messages_poll_interval = 3600
+    await asyncio.sleep(0.05)
+    source._polled_at -= 8000
+    add(api, "c1", msg("давно", ago=5000), msg("недавно", ago=60))
+    await source._poll_messages()
+    assert texts(await drain(source)) == ["недавно"]
+
+
+async def test_polled_paid_and_status_messages_give_deal_events_once(polled):
+    source, api, sockets = polled
+    source.new_chats_poll_interval = 0.02
+    api.deals["d1"] = {"__typename": "ItemDeal", "id": "d1", "status": "PAID"}
+    add(api, "c1", msg("старое", ago=300))
+    await started(source, sockets)
+    await drain(source)
+    add(api, "c1", msg("{{ITEM_PAID}}", deal={"id": "d1"}))
+    kinds = [type(e) for e in await drain(source, 0.3)]
+    assert kinds.count(ev.NewDealEvent) == 1 and kinds.count(ev.ItemPaidEvent) == 1
+    add(api, "c1", msg("{{DEAL_CONFIRMED}}", deal={"id": "d1"}))
+    kinds = [type(e) for e in await drain(source, 0.3)]
+    assert kinds.count(ev.DealConfirmedEvent) == 1
+
+
+async def test_no_polling_with_cookies(env):
+    source, api, sockets, _ = env
+    source.messages_poll_interval = 0.01
+    await started(source, sockets)
+    await drain(source)
+    before = api.count("userChats")
+    await asyncio.sleep(0.1)
+    assert api.count("userChats") == before
