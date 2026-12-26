@@ -258,11 +258,73 @@ def test_broken_item_in_page_is_skipped(caplog):
     with caplog.at_level(logging.DEBUG, logger="playerokapi"):
         page = m.Page[m.Chat].model_validate({"edges": [
             {"node": {"id": "1"}},
-            {"node": {"id": "2", "unreadMessagesCounter": "много"}},
-            {"node": {"id": "3"}},
+            {"node": "мусор"},
+            {"node": {"id": "3", "unreadMessagesCounter": "много"}},
         ]})
     assert [c.id for c in page.items] == ["1", "3"]
+    assert page.items[1].unread_messages_counter is None
     assert caplog.records
+
+
+@pytest.mark.parametrize("value,shown", [
+    ("да", "да"), (24, "24"), (True, "Да"), (False, "Нет"), (["Global", "RU"], "Global, RU"), ({"min": 1}, None), (None, None),
+])
+@pytest.mark.parametrize("typename", ["MyItem", "ForeignItem"])
+def test_deal_item_survives_any_characteristic(typename, value, shown):
+    deal = m.Deal.model_validate({"id": "d", "status": "PAID", "item": {
+        "__typename": typename, "id": "i", "name": "CS2 PRIME", "price": 189,
+        "characteristics": [{"label": "Регион", "value": "СНГ"}, {"label": "Prime", "value": value}]
+    }})
+    assert (deal.item.id, deal.item.name, deal.item.price) == ("i", "CS2 PRIME", 189)
+    assert [c.value for c in deal.item.characteristics] == ["СНГ", shown]
+
+
+def test_broken_field_does_not_drop_the_object():
+    deal = m.Deal.model_validate({
+        "id": "d", "status": "PAID", "hasProblem": "???", "props": "строка", "logs": [{"id": "1"}, "мусор", {"id": "2"}],
+        "user": {"id": "u", "username": "buyer", "rating": {}},
+        "item": {"__typename": "MyItem", "id": "i", "name": "n", "price": {"a": 1}, "attachments": {"x": 1}, "category": [1],
+                 "dataFields": [{"label": "Вкл", "value": True}]}
+    })
+    assert (deal.id, deal.status, deal.has_problem, deal.props) == ("d", m.DealStatus.PAID, True, None)
+    assert [log.id for log in deal.logs] == ["1", "2"]
+    assert deal.user.username == "buyer" and deal.user.rating is None
+    assert (deal.item.name, deal.item.price, deal.item.attachments, deal.item.category) == ("n", None, [], None)
+    assert deal.item.data_fields[0].value is None
+    assert set(deal.item.unparsed_fields) == {"price", "attachments", "category", "value"}
+    assert set(deal.unparsed_fields) == {"props", "logs", "rating", *deal.item.unparsed_fields}
+    assert deal.user.unparsed_fields == ("rating",)
+
+
+def test_whole_object_has_no_unparsed_fields():
+    deal = m.Deal.model_validate({"id": "d", "hasProblem": False, "item": {
+        "__typename": "MyItem", "id": "i", "name": "n", "status": "NEW_STATUS",
+        "characteristics": [{"label": "Prime", "value": True}, {"label": "Набор", "value": [{"a": 1}]}]
+    }})
+    assert deal.has_problem is False and deal.item.status is None
+    assert [c.value for c in deal.item.characteristics] == ["Да", None]
+    assert deal.unparsed_fields == ("value",)
+    assert m.Deal.model_validate({"id": "d", "item": {"__typename": "MyItem", "id": "i"}}).unparsed_fields == ()
+    assert m.Deal(id="d").unparsed_fields == () and m.Deal.model_validate(deal) is deal
+
+
+def test_every_field_survives_wrong_type():
+    # ни одно поле ни одной модели не должно ронять объект целиком
+    class Junk:
+        pass
+
+    models, queue = set(), [base.PlayerokModel]
+    while queue:
+        for cls in queue.pop().__subclasses__():
+            queue.append(cls)
+            if cls.__module__.startswith("playerokapi.models") and "[" not in cls.__name__:
+                models.add(cls)
+    assert len(models) > 40
+    for cls in models:
+        for name, field in cls.model_fields.items():
+            for junk in (Junk(), {"a": Junk()}, [Junk()], True, "???"):
+                obj = cls.model_validate({field.alias or name: junk})
+                assert isinstance(obj, cls)
 
 
 def test_numbers_where_strings_expected_are_kept():

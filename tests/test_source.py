@@ -687,6 +687,20 @@ def texts(events):
     return [e.message.text for e in events if isinstance(e, ev.NewMessageEvent)]
 
 
+async def test_deal_with_switch_characteristic_keeps_item(polled):
+    source, api, sockets = polled
+    add(api, "c1", msg("старое", ago=300))
+    await started(source, sockets)
+    await drain(source)
+    api.deals["d1"] = {"id": "d1", "status": "PAID", "direction": "OUT", "user": {"id": "buyer", "username": "b"}, "item": {
+        "__typename": "MyItem", "id": "i1", "name": "CS2 PRIME", "price": 189,
+        "characteristics": [{"label": "Регион", "value": "СНГ"}, {"label": "Prime", "value": True}]
+    }}
+    add(api, "c1", msg("{{ITEM_PAID}}", deal={"id": "d1"}, user=None))
+    events = [e for e in await drain(source, 0.3) if isinstance(e, ev.NewDealEvent)]
+    assert [(e.deal.item.name, e.deal.item.price) for e in events] == [("CS2 PRIME", 189)]
+
+
 async def test_silent_ws_with_key_messages_come_from_polling(polled):
     source, api, sockets = polled
     add(api, "c1", msg("старое", ago=300))
